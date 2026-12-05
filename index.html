@@ -1,60 +1,715 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>South Asia · Glide simulator</title>
-<link rel="stylesheet" href="/assets/leaflet.css"><script src="/assets/leaflet.js"></script>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#f5f5ee;color:#183431;font:16px/1.45 Inter,Arial,sans-serif}main{max-width:1400px;margin:auto;padding:24px}h1{font:500 clamp(32px,4vw,54px)/1.1 Georgia,serif;margin:0}h2{font-size:19px;margin:0 0 12px}p{margin:6px 0 16px}.layout{display:grid;grid-template-columns:minmax(240px,310px) 1fr;gap:16px}.panel{background:#fff;border:1px solid #d6ded7;border-radius:10px;padding:18px}.mapbox{position:relative;min-width:0}#map{height:510px;background:#c9e0e5;border-radius:10px}.leaflet-container{font-family:Arial,sans-serif}.country{color:#49665a;background:none;border:0;white-space:nowrap;font-size:11px;font-weight:bold;letter-spacing:.05em;text-shadow:0 0 3px white;pointer-events:none}label{display:block;font-size:13px;font-weight:650;margin:8px 0 3px}input,select,button{border:1px solid #abc0b6;border-radius:5px;padding:8px;font:inherit;width:100%;background:white;color:inherit}.pair{display:grid;grid-template-columns:1fr 1fr;gap:9px}button{background:#195844;color:white;cursor:pointer;margin-top:12px}.bar,.filters{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.bar{margin:12px 0}.bar button{width:auto;background:white;color:#195844;margin:0}.filters input{max-width:340px}.filters select{max-width:210px}.list{margin-top:14px}.scroll{max-height:330px;overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:8px;border-bottom:1px solid #e4e9e3}th{background:white;position:sticky;top:0}.link{width:auto;background:none;border:0;margin:0;padding:0;color:#075e53;text-align:left;text-decoration:underline}.small{font-size:13px;color:#50655e}#status{font-weight:650}#error{color:#9c3025}.aircraft{font-size:22px;color:#9b3523;text-shadow:0 0 3px white}.leaflet-popup-content{line-height:1.55}.leaflet-popup-content button{width:auto}.leaflet-control-attribution{font-size:10px} @media(max-width:760px){main{padding:12px}.layout{grid-template-columns:1fr}#map{height:360px}}
-</style><main><h1>South Asia glide simulator</h1><p>Explore real airports using a simplified, still-air classroom model.</p>
-<div class="layout"><section class="panel"><h2>Flight conditions</h2><label for="preset">Start near an airport</label><select id="preset"></select>
-<form id="form"><div class="pair"><div><label for="lat">Latitude (°)</label><input type="number" id="lat" min="-5" max="45" step="any" required></div><div><label for="lon">Longitude (°)</label><input type="number" id="lon" min="55" max="105" step="any" required></div></div>
-<label for="height">Height above model plane (m)</label><input id="height" type="number" min="0" max="12000" value="1500" step="any" required>
-<label for="ratio">Glide ratio (horizontal to 1 vertical)</label><input id="ratio" type="number" min="1" max="40" value="10" step="any" required>
-<label for="minimum">Minimum runway length (m)</label><input id="minimum" type="number" min="0" max="5000" value="1200" step="any" required><button>Update simulation</button></form><div id="error" role="status"></div><p class="small">Click open space on the map to move the aircraft. Click an airport to inspect its coordinates and runways.</p></section>
-<section class="mapbox"><div id="map" aria-label="South Asia airport map"></div><div class="bar"><button id="region">Regional view</button><button id="local">Aircraft view</button><span id="status" role="status"></span></div></section></div>
-<section class="panel list"><h2>Airport directory</h2><div class="filters"><input type="search" id="search" aria-label="Search airports" placeholder="Search airport, city or code"><select id="country" aria-label="Filter by country"></select><span class="small" id="count"></span></div><div class="scroll"><table><thead><tr><th>Airport</th><th>Country</th><th>Distance</th><th>Longest runway</th><th>Assessment</th></tr></thead><tbody id="rows"></tbody></table></div></section>
-<p class="small">Distances run to airport reference points. The model assumes a common ground elevation and omits wind, terrain, obstacles, closures and approach requirements. Published physical lengths are distinct from declared landing distances. Classroom use only.</p></main>
-<script>
-const $=id=>document.getElementById(id),fields=['lat','lon','height','ratio','minimum'];
-const map=L.map('map',{minZoom:3,maxZoom:13}).setView([23,81],4);
-map.attributionControl.setPrefix(false);map.attributionControl.addAttribution('Natural Earth · OurAirports · Leaflet');
-L.control.scale({imperial:false}).addTo(map);
-const dots=L.layerGroup().addTo(map),flight=L.layerGroup().addTo(map),labels=L.layerGroup();
-const places=[['PAKISTAN',29.5,67],['INDIA',21,78],['SRI LANKA',7.1,81],['NEPAL',28.7,83],['BHUTAN',27.6,90],['BANGLADESH',24,89.3],['MYANMAR',20,96],['AFGHANISTAN',34,65],['MALDIVES',3,73]];
-for(const [name,lat,lon] of places)L.marker([lat,lon],{interactive:false,keyboard:false,icon:L.divIcon({className:'country',html:name,iconSize:[90,14],iconAnchor:[24,7]})}).addTo(labels);
-function labelZoom(){if(map.getZoom()<7)labels.addTo(map);else labels.remove()}map.on('zoomend',labelZoom);labelZoom();
-let sites=[],lookup=new Map(),results=[],markers=new Map(),active,serial=0;
-function matches(a){const term=$('search').value.trim().toLowerCase();return (!$('country').value||a.country===$('country').value)&&[a.id,a.name,a.code,a.city].join(' ').toLowerCase().includes(term)}
-function inspect(a){const box=document.createElement('div'),strong=document.createElement('strong');strong.textContent=a.name;box.append(strong);
- function line(t){const d=document.createElement('div');d.textContent=t;box.append(d)}
- line([a.code,a.id,a.country].filter(Boolean).join(' · '));line(a.lat.toFixed(5)+'°, '+a.lon.toFixed(5)+'°');
- for(const r of a.runways)line('RWY '+r.label+' · '+Math.round(r.ft*.3048).toLocaleString()+' m ('+r.ft.toLocaleString()+' ft)');
- const link=document.createElement('a');link.href='https://ourairports.com/airports/'+encodeURIComponent(a.id)+'/runways.html';link.target='_blank';link.rel='noopener';link.textContent='Source runway record';box.append(link);
- L.popup().setLatLng([a.lat,a.lon]).setContent(box).openOn(map)}
-function directory(){dots.clearLayers();markers.clear();const rows=$('rows');rows.replaceChildren();let total=0;
- for(const r of results){const a=lookup.get(r.id);if(!matches(a))continue;total++;
- const m=L.circleMarker([a.lat,a.lon],{radius:active.selected===a.id?7:4.5,color:'white',weight:1,fillColor:r.eligible?'#008057':'#3a6281',fillOpacity:1,bubblingMouseEvents:false}).addTo(dots);markers.set(a.id,m);m.on('click',()=>inspect(a));
- const tr=rows.insertRow();const b=document.createElement('button');b.className='link';b.textContent=a.name+' ('+(a.code||a.id)+')';b.onclick=()=>{map.setView([a.lat,a.lon],9);inspect(a)};tr.insertCell().append(b);
- for(const v of [a.country,r.distance.toFixed(1)+' km',Math.round(a.runways[0].ft*.3048).toLocaleString()+' m',r.reason])tr.insertCell().textContent=v}
- $('count').textContent=total+' of '+sites.length+' airports · filters affect display only'}
-function nearby(a){$('lat').value=(a.lat+.09).toFixed(5);$('lon').value=a.lon.toFixed(5)}
-function local(){if(active)map.fitBounds(active.circle.getBounds().pad(.7),{maxZoom:10})}
-async function update(zoom=false){const token=++serial;if(!$('form').reportValidity())return;
- const v=Object.fromEntries(fields.map(k=>[k,Number($(k).value)]));
- try{const res=await fetch('/evaluate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(v)});const data=await res.json();if(token!==serial)return;if(!res.ok)throw Error(data.error);
- flight.clearLayers();const pt=[v.lat,v.lon];const circle=L.circle(pt,{radius:data.reach*1000,color:'#168a73',weight:2,fillOpacity:.08,interactive:false}).addTo(flight);
- L.marker(pt,{interactive:false,keyboard:false,icon:L.divIcon({className:'aircraft',html:'▲',iconAnchor:[10,15]})}).addTo(flight);
- const chosen=lookup.get(data.selected);if(chosen)L.polyline([pt,[chosen.lat,chosen.lon]],{color:'#17856b',interactive:false}).addTo(flight);
- results=data.sites;active={selected:data.selected,circle};directory();$('status').textContent=(chosen?'Selected: '+chosen.name:'No airport qualifies')+' · '+data.reach.toFixed(1)+' km range';$('error').textContent='';if(zoom)local()
- }catch(e){$('error').textContent=e.message}}
-async function main(){const [world,airports]=await Promise.all(['world','airports'].map(async f=>{const r=await fetch('/assets/'+f+'.json');if(!r.ok)throw Error('Unable to load map data');return r.json()}));
- L.geoJSON(world,{style:{color:'#84988b',weight:.8,fillColor:'#eeeedd',fillOpacity:1},interactive:false}).addTo(map).bringToBack();
- sites=airports;lookup=new Map(sites.map(a=>[a.id,a]));
- $('country').add(new Option('All countries',''));for(const c of [...new Set(sites.map(a=>a.country))].sort())$('country').add(new Option(c,c));
- for(const a of [...sites].sort((a,b)=>a.country.localeCompare(b.country)||a.name.localeCompare(b.name)))$('preset').add(new Option(a.country+' · '+(a.city||a.name)+' ('+(a.code||a.id)+')',a.id));
- const custom=new Option('Custom aircraft position','custom');custom.disabled=true;$('preset').add(custom);
- $('preset').value='OPKC';nearby(lookup.get('OPKC'));$('preset').onchange=()=>{nearby(lookup.get($('preset').value));update(true)};
- $('country').onchange=$('search').oninput=directory;$('region').onclick=()=>map.fitBounds([[0,59],[38,101]]);$('local').onclick=local;
- $('form').oninput=e=>{serial++;if(['lat','lon'].includes(e.target.id))$('preset').value='custom';$('error').textContent='Press Update simulation to apply changes.'};
- $('form').onsubmit=e=>{e.preventDefault();update(true)};
- map.on('click',e=>{const {lat,lng}=e.latlng;if(lat< -5||lat>45||lng<55||lng>105){$('error').textContent='Choose a point within the South Asia study region.';return}$('preset').value='custom';$('lat').value=lat.toFixed(5);$('lon').value=lng.toFixed(5);update()});
- $('region').click();await update()}
-main().catch(e=>$('error').textContent=e.message)
-</script></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>South Asia · Glide simulator</title>
+
+  <link rel="stylesheet" href="./assets/leaflet.css">
+  <script src="./assets/leaflet.js"></script>
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: #f5f5ee;
+      color: #183431;
+      font: 16px/1.45 Inter, Arial, sans-serif;
+    }
+
+    main {
+      max-width: 1400px;
+      margin: auto;
+      padding: 24px;
+    }
+
+    h1 {
+      margin: 0;
+      font: 500 clamp(32px, 4vw, 54px)/1.1 Georgia, serif;
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-size: 19px;
+    }
+
+    p { margin: 6px 0 16px; }
+
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(240px, 310px) 1fr;
+      gap: 16px;
+    }
+
+    .panel {
+      padding: 18px;
+      background: #fff;
+      border: 1px solid #d6ded7;
+      border-radius: 10px;
+    }
+
+    .mapbox { min-width: 0; }
+
+    #map {
+      height: 510px;
+      background: #c9e0e5;
+      border-radius: 10px;
+    }
+
+    .leaflet-container { font-family: Arial, sans-serif; }
+
+    .country {
+      color: #49665a;
+      background: none;
+      border: 0;
+      white-space: nowrap;
+      font-size: 11px;
+      font-weight: bold;
+      letter-spacing: .05em;
+      text-shadow: 0 0 3px white;
+      pointer-events: none;
+    }
+
+    label {
+      display: block;
+      margin: 8px 0 3px;
+      font-size: 13px;
+      font-weight: 650;
+    }
+
+    input, select, button {
+      width: 100%;
+      padding: 8px;
+      color: inherit;
+      background: white;
+      border: 1px solid #abc0b6;
+      border-radius: 5px;
+      font: inherit;
+    }
+
+    .pair {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 9px;
+    }
+
+    button {
+      margin-top: 12px;
+      color: white;
+      background: #195844;
+      cursor: pointer;
+    }
+
+    .bar, .filters {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .bar { margin: 12px 0; }
+
+    .bar button {
+      width: auto;
+      margin: 0;
+      color: #195844;
+      background: white;
+    }
+
+    .filters input { max-width: 340px; }
+    .filters select { max-width: 210px; }
+    .list { margin-top: 14px; }
+    .scroll { max-height: 330px; overflow: auto; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+
+    th, td {
+      padding: 8px;
+      border-bottom: 1px solid #e4e9e3;
+      text-align: left;
+    }
+
+    th {
+      position: sticky;
+      top: 0;
+      background: white;
+    }
+
+    .link {
+      width: auto;
+      margin: 0;
+      padding: 0;
+      color: #075e53;
+      background: none;
+      border: 0;
+      text-align: left;
+      text-decoration: underline;
+    }
+
+    .small {
+      color: #50655e;
+      font-size: 13px;
+    }
+
+    #status { font-weight: 650; }
+    #error { color: #9c3025; }
+
+    .aircraft {
+      color: #9b3523;
+      font-size: 22px;
+      text-shadow: 0 0 3px white;
+    }
+
+    .leaflet-popup-content { line-height: 1.55; }
+    .leaflet-popup-content button { width: auto; }
+    .leaflet-control-attribution { font-size: 10px; }
+
+    @media (max-width: 760px) {
+      main { padding: 12px; }
+      .layout { grid-template-columns: 1fr; }
+      #map { height: 360px; }
+    }
+  </style>
+</head>
+
+<body>
+  <main>
+    <h1>South Asia glide simulator</h1>
+    <p>Explore real airports using a simplified, still-air classroom model.</p>
+
+    <div class="layout">
+      <section class="panel">
+        <h2>Flight conditions</h2>
+
+        <label for="preset">Start near an airport</label>
+        <select id="preset"></select>
+
+        <form id="form">
+          <div class="pair">
+            <div>
+              <label for="lat">Latitude (°)</label>
+              <input type="number" id="lat" min="-5" max="45"
+                     step="any" required>
+            </div>
+            <div>
+              <label for="lon">Longitude (°)</label>
+              <input type="number" id="lon" min="55" max="105"
+                     step="any" required>
+            </div>
+          </div>
+
+          <label for="height">Height above model plane (m)</label>
+          <input id="height" type="number" min="0" max="12000"
+                 value="1500" step="any" required>
+
+          <label for="ratio">Glide ratio (horizontal to 1 vertical)</label>
+          <input id="ratio" type="number" min="1" max="40"
+                 value="10" step="any" required>
+
+          <label for="minimum">Minimum runway length (m)</label>
+          <input id="minimum" type="number" min="0" max="5000"
+                 value="1200" step="any" required>
+
+          <button type="submit">Update simulation</button>
+        </form>
+
+        <div id="error" role="status"></div>
+        <p class="small">
+          Click open space on the map to move the aircraft.
+          Click an airport to inspect its coordinates and runways.
+        </p>
+      </section>
+
+      <section class="mapbox">
+        <div id="map" aria-label="South Asia airport map"></div>
+        <div class="bar">
+          <button type="button" id="region">Regional view</button>
+          <button type="button" id="local">Aircraft view</button>
+          <span id="status" role="status"></span>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel list">
+      <h2>Airport directory</h2>
+      <div class="filters">
+        <input type="search" id="search"
+               aria-label="Search airports"
+               placeholder="Search airport, city or code">
+        <select id="country" aria-label="Filter by country"></select>
+        <span class="small" id="count"></span>
+      </div>
+
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Airport</th>
+              <th>Country</th>
+              <th>Distance</th>
+              <th>Longest runway</th>
+              <th>Assessment</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <p class="small">
+      Distances run to airport reference points. The model assumes a common
+      ground elevation and omits wind, terrain, obstacles, closures and
+      approach requirements. Published physical lengths are distinct from
+      declared landing distances. Classroom use only.
+    </p>
+  </main>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const fields = ["lat", "lon", "height", "ratio", "minimum"];
+    const assetPath = "./assets/";
+
+    const map = L.map("map", { minZoom: 3, maxZoom: 13 })
+      .setView([23, 81], 4);
+
+    map.attributionControl.setPrefix(false);
+    map.attributionControl.addAttribution(
+      "Natural Earth · OurAirports · Leaflet"
+    );
+
+    L.control.scale({ imperial: false }).addTo(map);
+
+    const dots = L.layerGroup().addTo(map);
+    const flight = L.layerGroup().addTo(map);
+    const labels = L.layerGroup();
+
+    const places = [
+      ["PAKISTAN", 29.5, 67],
+      ["INDIA", 21, 78],
+      ["SRI LANKA", 7.1, 81],
+      ["NEPAL", 28.7, 83],
+      ["BHUTAN", 27.6, 90],
+      ["BANGLADESH", 24, 89.3],
+      ["MYANMAR", 20, 96],
+      ["AFGHANISTAN", 34, 65],
+      ["MALDIVES", 3, 73]
+    ];
+
+    for (const [name, lat, lon] of places) {
+      L.marker([lat, lon], {
+        interactive: false,
+        keyboard: false,
+        icon: L.divIcon({
+          className: "country",
+          html: name,
+          iconSize: [90, 14],
+          iconAnchor: [24, 7]
+        })
+      }).addTo(labels);
+    }
+
+    function labelZoom() {
+      if (map.getZoom() < 7) {
+        labels.addTo(map);
+      } else {
+        labels.remove();
+      }
+    }
+
+    map.on("zoomend", labelZoom);
+    labelZoom();
+
+    let sites = [];
+    let lookup = new Map();
+    let results = [];
+    let markers = new Map();
+    let active = null;
+
+    function distanceKm(lat1, lon1, lat2, lon2) {
+      const toRadians = value => value * Math.PI / 180;
+      const earthRadiusKm = 6371;
+
+      const dLat = toRadians(lat2 - lat1);
+      const dLon = toRadians(lon2 - lon1);
+      const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRadians(lat1)) *
+        Math.cos(toRadians(lat2)) *
+        Math.sin(dLon / 2) ** 2;
+
+      return 2 * earthRadiusKm *
+        Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function longestRunwayMetres(airport) {
+      const longestFeet = Math.max(
+        0,
+        ...(airport.runways || []).map(runway => Number(runway.ft) || 0)
+      );
+
+      return longestFeet * 0.3048;
+    }
+
+    function matches(airport) {
+      const term = $("search").value.trim().toLowerCase();
+      const countryMatches =
+        !$("country").value || airport.country === $("country").value;
+      const textMatches = [
+        airport.id,
+        airport.name,
+        airport.code,
+        airport.city
+      ].join(" ").toLowerCase().includes(term);
+
+      return countryMatches && textMatches;
+    }
+
+    function inspect(airport) {
+      const box = document.createElement("div");
+      const strong = document.createElement("strong");
+      strong.textContent = airport.name;
+      box.append(strong);
+
+      function addLine(text) {
+        const line = document.createElement("div");
+        line.textContent = text;
+        box.append(line);
+      }
+
+      addLine(
+        [airport.code, airport.id, airport.country]
+          .filter(Boolean)
+          .join(" · ")
+      );
+      addLine(
+        airport.lat.toFixed(5) + "°, " +
+        airport.lon.toFixed(5) + "°"
+      );
+
+      for (const runway of airport.runways || []) {
+        addLine(
+          "RWY " + runway.label + " · " +
+          Math.round(runway.ft * 0.3048).toLocaleString() +
+          " m (" + runway.ft.toLocaleString() + " ft)"
+        );
+      }
+
+      const link = document.createElement("a");
+      link.href =
+        "https://ourairports.com/airports/" +
+        encodeURIComponent(airport.id) +
+        "/runways.html";
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = "Source runway record";
+      box.append(link);
+
+      L.popup()
+        .setLatLng([airport.lat, airport.lon])
+        .setContent(box)
+        .openOn(map);
+    }
+
+    function calculateResults(values) {
+      const reachKm = values.height * values.ratio / 1000;
+
+      const airportResults = sites.map(airport => {
+        const distance = distanceKm(
+          values.lat,
+          values.lon,
+          airport.lat,
+          airport.lon
+        );
+        const runwayLength = longestRunwayMetres(airport);
+        const inRange = distance <= reachKm;
+        const runwayLongEnough = runwayLength >= values.minimum;
+        const eligible = inRange && runwayLongEnough;
+
+        let reason = "Reachable";
+        if (!inRange) {
+          reason = "Beyond range";
+        } else if (!runwayLongEnough) {
+          reason = "Runway too short";
+        }
+
+        return {
+          id: airport.id,
+          distance,
+          runwayLength,
+          eligible,
+          reason
+        };
+      });
+
+      const eligibleAirports = airportResults
+        .filter(result => result.eligible)
+        .sort((a, b) =>
+          a.distance - b.distance ||
+          String(a.id).localeCompare(String(b.id))
+        );
+
+      return {
+        reachKm,
+        selected: eligibleAirports.length
+          ? eligibleAirports[0].id
+          : null,
+        sites: airportResults
+      };
+    }
+
+    function directory() {
+      dots.clearLayers();
+      markers.clear();
+
+      const rows = $("rows");
+      rows.replaceChildren();
+
+      let total = 0;
+
+      for (const result of results) {
+        const airport = lookup.get(result.id);
+        if (!airport || !matches(airport)) continue;
+
+        total++;
+
+        const marker = L.circleMarker(
+          [airport.lat, airport.lon],
+          {
+            radius: active && active.selected === airport.id ? 7 : 4.5,
+            color: "white",
+            weight: 1,
+            fillColor: result.eligible ? "#008057" : "#3a6281",
+            fillOpacity: 1,
+            bubblingMouseEvents: false
+          }
+        ).addTo(dots);
+
+        markers.set(airport.id, marker);
+        marker.on("click", () => inspect(airport));
+
+        const row = rows.insertRow();
+        const button = document.createElement("button");
+        button.className = "link";
+        button.textContent =
+          airport.name + " (" + (airport.code || airport.id) + ")";
+        button.onclick = () => {
+          map.setView([airport.lat, airport.lon], 9);
+          inspect(airport);
+        };
+        row.insertCell().append(button);
+
+        const values = [
+          airport.country,
+          result.distance.toFixed(1) + " km",
+          Math.round(result.runwayLength).toLocaleString() + " m",
+          result.reason
+        ];
+
+        for (const value of values) {
+          row.insertCell().textContent = value;
+        }
+      }
+
+      $("count").textContent =
+        total + " of " + sites.length +
+        " airports · filters affect display only";
+    }
+
+    function moveNearAirport(airport) {
+      $("lat").value = (airport.lat + 0.09).toFixed(5);
+      $("lon").value = airport.lon.toFixed(5);
+    }
+
+    function localView() {
+      if (active) {
+        map.fitBounds(active.circle.getBounds().pad(0.7), {
+          maxZoom: 10
+        });
+      }
+    }
+
+    function update(zoom = false) {
+      const form = $("form");
+      if (!form.reportValidity()) return;
+
+      const values = Object.fromEntries(
+        fields.map(field => [field, Number($(field).value)])
+      );
+
+      flight.clearLayers();
+
+      const point = [values.lat, values.lon];
+      const result = calculateResults(values);
+
+      const circle = L.circle(point, {
+        radius: result.reachKm * 1000,
+        color: "#168a73",
+        weight: 2,
+        fillOpacity: 0.08,
+        interactive: false
+      }).addTo(flight);
+
+      L.marker(point, {
+        interactive: false,
+        keyboard: false,
+        icon: L.divIcon({
+          className: "aircraft",
+          html: "▲",
+          iconAnchor: [10, 15]
+        })
+      }).addTo(flight);
+
+      const selectedAirport = result.selected
+        ? lookup.get(result.selected)
+        : null;
+
+      if (selectedAirport) {
+        L.polyline(
+          [point, [selectedAirport.lat, selectedAirport.lon]],
+          { color: "#17856b", interactive: false }
+        ).addTo(flight);
+      }
+
+      results = result.sites;
+      active = { selected: result.selected, circle };
+      directory();
+
+      $("status").textContent =
+        (selectedAirport
+          ? "Selected: " + selectedAirport.name
+          : "No airport qualifies") +
+        " · " + result.reachKm.toFixed(1) + " km range";
+
+      $("error").textContent = "";
+
+      if (zoom) localView();
+    }
+
+    async function main() {
+      const [worldResponse, airportsResponse] = await Promise.all([
+        fetch(assetPath + "world.json"),
+        fetch(assetPath + "airports.json")
+      ]);
+
+      if (!worldResponse.ok || !airportsResponse.ok) {
+        throw new Error(
+          "Unable to load map or airport data from the assets folder."
+        );
+      }
+
+      const [world, airports] = await Promise.all([
+        worldResponse.json(),
+        airportsResponse.json()
+      ]);
+
+      L.geoJSON(world, {
+        style: {
+          color: "#84988b",
+          weight: 0.8,
+          fillColor: "#eeeedd",
+          fillOpacity: 1
+        },
+        interactive: false
+      }).addTo(map).bringToBack();
+
+      sites = airports;
+      lookup = new Map(sites.map(airport => [airport.id, airport]));
+
+      $("country").add(new Option("All countries", ""));
+
+      const countries = [...new Set(sites.map(airport => airport.country))]
+        .sort();
+
+      for (const country of countries) {
+        $("country").add(new Option(country, country));
+      }
+
+      const sortedAirports = [...sites].sort((a, b) =>
+        a.country.localeCompare(b.country) ||
+        a.name.localeCompare(b.name)
+      );
+
+      for (const airport of sortedAirports) {
+        $("preset").add(new Option(
+          airport.country + " · " +
+          (airport.city || airport.name) +
+          " (" + (airport.code || airport.id) + ")",
+          airport.id
+        ));
+      }
+
+      const customOption = new Option(
+        "Custom aircraft position",
+        "custom"
+      );
+      customOption.disabled = true;
+      $("preset").add(customOption);
+
+      const startingAirport = lookup.get("OPKC") || sites[0];
+
+      if (startingAirport) {
+        $("preset").value = startingAirport.id;
+        moveNearAirport(startingAirport);
+      }
+
+      $("preset").onchange = () => {
+        const airport = lookup.get($("preset").value);
+        if (airport) {
+          moveNearAirport(airport);
+          update(true);
+        }
+      };
+
+      $("country").onchange = directory;
+      $("search").oninput = directory;
+
+      $("region").onclick = () => {
+        map.fitBounds([[0, 59], [38, 101]]);
+      };
+
+      $("local").onclick = localView;
+
+      $("form").oninput = event => {
+        if (["lat", "lon"].includes(event.target.id)) {
+          $("preset").value = "custom";
+        }
+        $("error").textContent =
+          "Press Update simulation to apply changes.";
+      };
+
+      $("form").onsubmit = event => {
+        event.preventDefault();
+        update(true);
+      };
+
+      map.on("click", event => {
+        const { lat, lng } = event.latlng;
+
+        if (lat < -5 || lat > 45 || lng < 55 || lng > 105) {
+          $("error").textContent =
+            "Choose a point within the South Asia study region.";
+          return;
+        }
+
+        $("preset").value = "custom";
+        $("lat").value = lat.toFixed(5);
+        $("lon").value = lng.toFixed(5);
+        update();
+      });
+
+      $("region").click();
+      update();
+    }
+
+    main().catch(error => {
+      $("error").textContent = error.message;
+      console.error(error);
+    });
+  </script>
+</body>
+</html>
